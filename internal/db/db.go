@@ -24,27 +24,40 @@ type Store struct {
 	root string // DOWNLOAD_DIR; empty folder Path means Join(root, id)
 }
 
+// Illust types mirror Pixiv ajax/illust illustType.
+const (
+	IllustTypeIllust = 0
+	IllustTypeManga  = 1
+	IllustTypeUgoira = 2
+)
+
 type Folder struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	FileCount  int       `json:"fileCount"`
-	Size       int64     `json:"size"`
-	CreatedAt  time.Time `json:"createdAt"`
-	ModifiedAt time.Time `json:"modifiedAt"`
-	Path       string    `json:"path"`
-	Tags       []string  `json:"tags,omitempty"`
-	Files      []string  `json:"files,omitempty"`
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Title      string          `json:"title,omitempty"`
+	FileCount  int             `json:"fileCount"`
+	Size       int64           `json:"size"`
+	CreatedAt  time.Time       `json:"createdAt"`
+	ModifiedAt time.Time       `json:"modifiedAt"`
+	Path       string          `json:"path"`
+	IllustType int             `json:"illustType"`
+	Meta       json.RawMessage `json:"meta,omitempty"`
+	Tags       []string        `json:"tags,omitempty"`
+	Files      []string        `json:"files,omitempty"`
 }
 
 // Compact folder record. Key is folder id.
 type folderRec struct {
-	Name       string   `json:"n,omitempty"`
-	Path       string   `json:"p,omitempty"`
-	FileCount  int      `json:"f,omitempty"`
-	Size       int64    `json:"s,omitempty"`
-	CreatedAt  int64    `json:"c,omitempty"` // unix seconds
-	ModifiedAt int64    `json:"m,omitempty"`
-	Tags       []string `json:"t,omitempty"`
+	Name       string          `json:"n,omitempty"`
+	Path       string          `json:"p,omitempty"`
+	FileCount  int             `json:"f,omitempty"`
+	Size       int64           `json:"s,omitempty"`
+	CreatedAt  int64           `json:"c,omitempty"` // unix seconds
+	ModifiedAt int64           `json:"m,omitempty"`
+	Tags       []string        `json:"t,omitempty"`
+	IllustType int             `json:"it,omitempty"`
+	Title      string          `json:"ti,omitempty"`
+	Meta       json.RawMessage `json:"mj,omitempty"` // ugoira frames meta; not "m" (used by ModifiedAt)
 }
 
 type ListFilter struct {
@@ -55,6 +68,7 @@ type ListFilter struct {
 	Search       string
 	Tag          string // exact tag match (case-insensitive)
 	ExactMatch   bool
+	IllustType   *int // filter by Pixiv illustType when set
 	MinFileCount *int
 	MaxFileCount *int
 	StartDate    *time.Time
@@ -219,6 +233,12 @@ func copyBucket(src, dst *bolt.Bucket) error {
 }
 
 func (s *Store) UpsertFolder(id, name, path string) error {
+	return s.UpsertFolderTyped(id, name, path, -1, "", nil)
+}
+
+// UpsertFolderTyped upserts a folder. Pass illustType < 0 to preserve the previous type.
+// Pass meta=nil to preserve previous meta; pass non-nil (including empty object) to replace.
+func (s *Store) UpsertFolderTyped(id, name, path string, illustType int, title string, meta json.RawMessage) error {
 	now := time.Now().Unix()
 	createdAt, modifiedAt := now, now
 	if info, err := os.Stat(path); err == nil {
@@ -231,6 +251,15 @@ func (s *Store) UpsertFolder(id, name, path string) error {
 		if name != "" && name != id {
 			rec.Name = name
 		}
+		if title != "" {
+			rec.Title = title
+		}
+		if illustType >= 0 {
+			rec.IllustType = illustType
+		}
+		if meta != nil {
+			rec.Meta = meta
+		}
 		if raw := b.Get([]byte(id)); raw != nil {
 			if prev, ok := decodeFolder(raw); ok {
 				rec.FileCount = prev.FileCount
@@ -239,7 +268,45 @@ func (s *Store) UpsertFolder(id, name, path string) error {
 				if rec.Name == "" {
 					rec.Name = prev.Name
 				}
+				if title == "" {
+					rec.Title = prev.Title
+				}
+				if illustType < 0 {
+					rec.IllustType = prev.IllustType
+				}
+				if meta == nil {
+					rec.Meta = prev.Meta
+				}
 			}
+		}
+		return putFolder(b, id, rec)
+	})
+}
+
+// SetFolderIllustMeta updates classification fields without touching path/stats.
+func (s *Store) SetFolderIllustMeta(id string, illustType int, title string, meta json.RawMessage) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("无效的文件夹 ID")
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketFolders)
+		raw := b.Get([]byte(id))
+		if raw == nil {
+			return fmt.Errorf("文件夹不存在")
+		}
+		rec, ok := decodeFolder(raw)
+		if !ok {
+			return fmt.Errorf("文件夹记录损坏")
+		}
+		if illustType >= 0 {
+			rec.IllustType = illustType
+		}
+		if title != "" {
+			rec.Title = title
+		}
+		if meta != nil {
+			rec.Meta = meta
 		}
 		return putFolder(b, id, rec)
 	})
@@ -479,17 +546,22 @@ func (s *Store) ListFolders(f ListFilter) (*ListResult, error) {
 }
 
 func matchFolder(item Folder, f ListFilter) bool {
+	if f.IllustType != nil && item.IllustType != *f.IllustType {
+		return false
+	}
 	if f.Tag != "" && !folderHasTag(item.Tags, f.Tag) {
 		return false
 	}
 	if f.Search != "" {
 		q := strings.ToLower(f.Search)
 		if f.ExactMatch {
-			if item.Name != f.Search && !folderHasTag(item.Tags, f.Search) {
+			if item.Name != f.Search && item.Title != f.Search && item.ID != f.Search && !folderHasTag(item.Tags, f.Search) {
 				return false
 			}
 		} else {
-			nameHit := strings.Contains(strings.ToLower(item.Name), q)
+			nameHit := strings.Contains(strings.ToLower(item.Name), q) ||
+				strings.Contains(strings.ToLower(item.Title), q) ||
+				strings.Contains(strings.ToLower(item.ID), q)
 			tagHit := false
 			for _, t := range item.Tags {
 				if strings.Contains(strings.ToLower(t), q) {
@@ -778,30 +850,86 @@ func folderFromRec(id string, rec folderRec) Folder {
 		name = id
 	}
 	tags := append([]string(nil), rec.Tags...)
+	meta := append(json.RawMessage(nil), rec.Meta...)
 	return Folder{
 		ID:         id,
 		Name:       name,
+		Title:      rec.Title,
 		Path:       rec.Path, // may be relative/empty; callers use ResolveFolderPath via store helpers
 		FileCount:  rec.FileCount,
 		Size:       rec.Size,
 		CreatedAt:  unixTime(rec.CreatedAt),
 		ModifiedAt: unixTime(rec.ModifiedAt),
+		IllustType: rec.IllustType,
+		Meta:       meta,
 		Tags:       tags,
 	}
 }
 
+// IllustTypeLabel returns a short UI badge for Pixiv illustType.
+func IllustTypeLabel(t int) string {
+	switch t {
+	case IllustTypeUgoira:
+		return "UGOIRA"
+	case IllustTypeManga:
+		return "MANGA"
+	default:
+		return "ILLUST"
+	}
+}
+
+// ViewPath returns the in-app path for viewing a folder.
+func ViewPath(id string, illustType int) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "/"
+	}
+	if illustType == IllustTypeUgoira {
+		return "/play/" + id
+	}
+	return "/artworks/" + id
+}
+
+// UgoiraDirName is the on-disk folder name for a ugoira work.
+func UgoiraDirName(id string) string {
+	return strings.TrimSpace(id) + "_ugoira1920x1080"
+}
+
+// ParseUgoiraDirID extracts the artwork id from "{id}_ugoira1920x1080".
+func ParseUgoiraDirID(dirName string) (id string, ok bool) {
+	const suffix = "_ugoira1920x1080"
+	dirName = strings.TrimSpace(dirName)
+	if !strings.HasSuffix(dirName, suffix) {
+		return "", false
+	}
+	id = strings.TrimSuffix(dirName, suffix)
+	if id == "" {
+		return "", false
+	}
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	return id, true
+}
+
 func (s *Store) resolveRecPath(id string, rec folderRec) string {
+	defaultBase := id
+	if rec.IllustType == IllustTypeUgoira {
+		defaultBase = UgoiraDirName(id)
+	}
 	if s == nil {
 		if rec.Path != "" {
 			return rec.Path
 		}
-		return id
+		return defaultBase
 	}
 	if rec.Path == "" {
 		if s.root != "" {
-			return filepath.Join(s.root, id)
+			return filepath.Join(s.root, defaultBase)
 		}
-		return id
+		return defaultBase
 	}
 	if filepath.IsAbs(rec.Path) {
 		return rec.Path

@@ -49,6 +49,11 @@ func parseListFilter(r *http.Request) db.ListFilter {
 		Tag:        get("tag", ""),
 		ExactMatch: get("exactMatch", "") == "true",
 	}
+	if v := get("illustType", ""); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 2 {
+			filter.IllustType = &n
+		}
+	}
 	if v := get("minFileCount", ""); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			filter.MinFileCount = &n

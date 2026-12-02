@@ -1,11 +1,12 @@
 {{define "list_rows"}}
 {{if .Folders}}
 {{range .Folders}}
-<tr id="folder-{{.ID}}">
+<tr id="folder-{{.ID}}" data-illust-type="{{.IllustType}}">
   <td data-label="文件夹">
     <div class="folder-name">
       <span class="folder-icon" aria-hidden="true">ID</span>
-      <a href="/artworks/{{urlquery .ID}}" class="folder-link">{{.Name}}</a>
+      <a href="{{viewPath .ID .IllustType}}" class="folder-link">{{if .Title}}{{.Title}}{{else}}{{.Name}}{{end}}</a>
+      <span class="type-badge type-badge--{{illustTypeClass .IllustType}}" title="作品类型">{{illustTypeLabel .IllustType}}</span>
     </div>
   </td>
   <td data-label="标签">
@@ -19,12 +20,17 @@
     <span class="tags-empty tags-empty--inline">—</span>
     {{end}}
   </td>
-  <td data-label="文件数"><span class="badge">{{.FileCount}} 个文件</span></td>
+  <td data-label="文件数"><span class="badge">{{.FileCount}} {{if isUgoira .IllustType}}帧{{else}}个文件{{end}}</span></td>
   <td class="size-cell" data-label="大小">{{formatSize .Size}}</td>
   <td data-label="创建时间">{{formatTime .CreatedAt}}</td>
   <td data-label="修改时间">{{formatTime .ModifiedAt}}</td>
   <td data-label="操作">
     <div class="action-buttons">
+      {{if isUgoira .IllustType}}
+      <a class="action-btn view" href="{{viewPath .ID .IllustType}}">播放</a>
+      {{else}}
+      <a class="action-btn view" href="{{viewPath .ID .IllustType}}">查看</a>
+      {{end}}
       <button class="action-btn redownload"
         hx-on:click="location.href='/download?taskName={{urlquery .ID}}&redownload=1'">重新下载</button>
       <button class="action-btn delete"

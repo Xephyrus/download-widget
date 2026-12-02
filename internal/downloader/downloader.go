@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Xephyrus/download-widget/internal/config"
@@ -21,6 +24,8 @@ import (
 type ProgressEvent struct {
 	Type         string `json:"type"`
 	TaskID       string `json:"taskId"`
+	FolderID     string `json:"folderId,omitempty"`
+	IllustType   int    `json:"illustType,omitempty"`
 	Current      int    `json:"current,omitempty"`
 	Total        int    `json:"total,omitempty"`
 	Filename     string `json:"filename,omitempty"`
@@ -42,11 +47,16 @@ type Service struct {
 // AllowedProxyPorts are the only ports the UI / clients may select.
 var AllowedProxyPorts = []int{7897, 7890}
 
+const (
+	maxDownloadAttempts = 3
+	maxWorkers          = 16
+)
+
 func New(cfg config.Config, store *db.Store) *Service {
 	return &Service{cfg: cfg, store: store}
 }
 
-func (s *Service) BatchDownload(ctx context.Context, taskID string, urls []string, cookie, taskName string, proxyPort int, notify Notifier) {
+func (s *Service) BatchDownload(ctx context.Context, taskID string, urls []string, cookie, taskName string, proxyPort, workers int, notify Notifier) {
 	folderID := strings.TrimSpace(taskName)
 	if folderID == "" {
 		folderID = taskID
@@ -61,168 +71,407 @@ func (s *Service) BatchDownload(ctx context.Context, taskID string, urls []strin
 		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: err.Error()})
 		return
 	}
+
+	workers = s.resolveWorkers(workers)
 	notify(ProgressEvent{
 		Type:   "info",
 		TaskID: taskID,
-		Error:  fmt.Sprintf("使用代理 %s:%d", s.cfg.ProxyHost, port),
+		Error:  fmt.Sprintf("使用代理 %s:%d，并发 %d 线程", s.cfg.ProxyHost, port, workers),
 	})
 
 	taskDir := filepath.Join(s.cfg.DownloadDir, folderID)
 	_ = os.MkdirAll(taskDir, 0o755)
-	_ = s.store.UpsertFolder(folderID, folderID, taskDir)
+	_ = s.store.UpsertFolderTyped(folderID, folderID, taskDir, 0, "", nil)
 
-	successCount := 0
-	failCount := 0
+	var successCount, failCount atomic.Int64
+	total := len(urls)
 
 	notifyCancelled := func() {
 		notify(ProgressEvent{
 			Type:         "cancelled",
 			TaskID:       taskID,
-			SuccessCount: successCount,
-			FailCount:    failCount,
-			Total:        len(urls),
+			FolderID:     folderID,
+			IllustType:   0,
+			SuccessCount: int(successCount.Load()),
+			FailCount:    int(failCount.Load()),
+			Total:        total,
 			Error:        "下载已中断",
 			DownloadDir:  taskDir,
 		})
 	}
 
+	type job struct {
+		index  int
+		rawURL string
+	}
+
+	jobs := make(chan job)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				s.downloadOne(ctx, client, taskID, folderID, taskDir, j.index, total, j.rawURL, cookie, notify, &successCount, &failCount)
+				if ctx.Err() != nil {
+					return
+				}
+				if s.cfg.DelayMS > 0 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(time.Duration(s.cfg.DelayMS) * time.Millisecond):
+					}
+				}
+			}
+		}()
+	}
+
+dispatch:
 	for i, rawURL := range urls {
 		select {
 		case <-ctx.Done():
-			notifyCancelled()
-			return
-		default:
+			break dispatch
+		case jobs <- job{index: i, rawURL: rawURL}:
 		}
+	}
+	close(jobs)
+	wg.Wait()
 
-		filename := safepath.FilenameFromURL(rawURL)
-		savePath := filepath.Join(taskDir, filename)
-		base := strings.TrimSuffix(filename, filepath.Ext(filename))
-
-		if existing, ok, err := s.store.FileExists(folderID, filename); err == nil && ok {
-			notify(ProgressEvent{
-				Type:     "skipped",
-				TaskID:   taskID,
-				Current:  i + 1,
-				Total:    len(urls),
-				Filename: existing,
-				URL:      rawURL,
-				Filepath: filepath.Join(taskDir, existing),
-			})
-			continue
-		} else if pathExistsAnyExt(taskDir, base) {
-			existingName := findExistingName(taskDir, base)
-			info, _ := os.Stat(filepath.Join(taskDir, existingName))
-			var size int64
-			if info != nil {
-				size = info.Size()
-			}
-			_ = s.store.AddFile(folderID, existingName, size, filepath.Join(taskDir, existingName))
-			notify(ProgressEvent{
-				Type:     "skipped",
-				TaskID:   taskID,
-				Current:  i + 1,
-				Total:    len(urls),
-				Filename: existingName,
-				URL:      rawURL,
-				Filepath: filepath.Join(taskDir, existingName),
-			})
-			continue
-		}
-
-		notify(ProgressEvent{
-			Type:     "start",
-			TaskID:   taskID,
-			Current:  i + 1,
-			Total:    len(urls),
-			Filename: filename,
-			URL:      rawURL,
-		})
-
-		finalPath, err := s.downloadImage(ctx, client, rawURL, savePath, cookie)
-		if err != nil {
-			if ctx.Err() != nil {
-				notifyCancelled()
-				return
-			}
-			failCount++
-			notify(ProgressEvent{
-				Type:     "error",
-				TaskID:   taskID,
-				Current:  i + 1,
-				Total:    len(urls),
-				Filename: filename,
-				URL:      rawURL,
-				Error:    err.Error(),
-			})
-		} else {
-			successCount++
-			info, _ := os.Stat(finalPath)
-			var size int64
-			if info != nil {
-				size = info.Size()
-			}
-			finalName := filepath.Base(finalPath)
-			_ = s.store.AddFile(folderID, finalName, size, finalPath)
-			notify(ProgressEvent{
-				Type:     "success",
-				TaskID:   taskID,
-				Current:  i + 1,
-				Total:    len(urls),
-				Filename: finalName,
-				URL:      rawURL,
-				Filepath: finalPath,
-			})
-		}
-
-		if i < len(urls)-1 && s.cfg.DelayMS > 0 {
-			select {
-			case <-ctx.Done():
-				notifyCancelled()
-				return
-			case <-time.After(time.Duration(s.cfg.DelayMS) * time.Millisecond):
-			}
-		}
+	if ctx.Err() != nil {
+		notifyCancelled()
+		return
 	}
 
 	notify(ProgressEvent{
 		Type:         "complete",
 		TaskID:       taskID,
-		SuccessCount: successCount,
-		FailCount:    failCount,
-		Total:        len(urls),
+		FolderID:     folderID,
+		IllustType:   0,
+		SuccessCount: int(successCount.Load()),
+		FailCount:    int(failCount.Load()),
+		Total:        total,
 		DownloadDir:  taskDir,
 	})
 }
 
-func (s *Service) FetchArtwork(id, cookie string, proxyPort int) (map[string]any, error) {
-	client, _, err := s.httpClient(proxyPort)
-	if err != nil {
-		return nil, err
+// DownloadByID fetches Pixiv metadata, classifies by illustType, then downloads.
+// Type 0/1 → still images under DOWNLOAD_DIR/{id}/
+// Type 2 → ugoira zip extract under DOWNLOAD_DIR/{id}_ugoira1920x1080/
+func (s *Service) DownloadByID(ctx context.Context, taskID, artworkID, cookie string, proxyPort, workers int, notify Notifier) {
+	artworkID = normalizeArtworkID(artworkID)
+	if artworkID == "" {
+		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: "无效的作品 ID"})
+		return
 	}
-	req, err := http.NewRequest(http.MethodGet, "https://www.pixiv.net/ajax/illust/"+url.PathEscape(id), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-	req.Header.Set("Referer", "https://www.pixiv.net/")
-	if cookie != "" {
-		req.Header.Set("Cookie", cookie)
+	if strings.TrimSpace(cookie) == "" {
+		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: "请输入 Pixiv Cookie"})
+		return
 	}
 
-	resp, err := client.Do(req)
+	data, err := s.FetchArtwork(artworkID, cookie, proxyPort)
 	if err != nil {
-		return nil, err
+		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: err.Error()})
+		return
 	}
-	defer resp.Body.Close()
+	body, err := illustBody(data)
+	if err != nil {
+		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: err.Error()})
+		return
+	}
 
-	body, err := io.ReadAll(resp.Body)
+	switch illustTypeOf(body) {
+	case 0, 1:
+		urls, err := buildOriginalURLs(body)
+		if err != nil {
+			notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: err.Error()})
+			return
+		}
+		title := titleOf(body, artworkID)
+		notify(ProgressEvent{
+			Type:       "info",
+			TaskID:     taskID,
+			FolderID:   artworkID,
+			IllustType: illustTypeOf(body),
+			Error:      fmt.Sprintf("作品类型 %s · %s · %d 页", typeLabel(illustTypeOf(body)), title, len(urls)),
+		})
+		s.batchDownloadTyped(ctx, taskID, artworkID, title, illustTypeOf(body), urls, cookie, proxyPort, workers, notify)
+		if tags := extractTags(body); len(tags) > 0 {
+			_ = s.store.SetFolderTags(artworkID, tags)
+		}
+	case 2:
+		s.downloadUgoira(ctx, taskID, artworkID, body, cookie, proxyPort, notify)
+	default:
+		notify(ProgressEvent{
+			Type:   "task_error",
+			TaskID: taskID,
+			Error:  fmt.Sprintf("未知的 illustType: %d", illustTypeOf(body)),
+		})
+	}
+}
+
+func typeLabel(t int) string {
+	switch t {
+	case 2:
+		return "UGOIRA"
+	case 1:
+		return "MANGA"
+	default:
+		return "ILLUST"
+	}
+}
+
+func buildOriginalURLs(body map[string]any) ([]string, error) {
+	original := originalURLOf(body)
+	if original == "" {
+		return nil, fmt.Errorf("作品缺少原图 URL")
+	}
+	return expandPagedURLs(original, pageCountOf(body))
+}
+
+func expandPagedURLs(sample string, count int) ([]string, error) {
+	sample = strings.TrimSpace(sample)
+	if sample == "" {
+		return nil, fmt.Errorf("请输入示例图片 URL")
+	}
+	if i := strings.IndexAny(sample, "\r\n"); i >= 0 {
+		sample = strings.TrimSpace(sample[:i])
+	}
+	const marker = "_p"
+	idx := strings.LastIndex(strings.ToLower(sample), marker)
+	if idx < 0 {
+		return nil, fmt.Errorf("URL 格式不正确，应为 ..._p0.jpg 格式")
+	}
+	rest := sample[idx+2:]
+	dot := strings.Index(rest, ".")
+	if dot < 0 {
+		return nil, fmt.Errorf("URL 格式不正确，应为 ..._p0.jpg 格式")
+	}
+	base := sample[:idx+2]
+	ext := rest[dot+1:]
+	if q := strings.IndexAny(ext, "?#"); q >= 0 {
+		ext = ext[:q]
+	}
+	if count < 1 {
+		count = 1
+	}
+	out := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		out = append(out, fmt.Sprintf("%s%d.%s", base, i, ext))
+	}
+	return out, nil
+}
+
+func (s *Service) batchDownloadTyped(ctx context.Context, taskID, folderID, title string, illustType int, urls []string, cookie string, proxyPort, workers int, notify Notifier) {
+	if err := safepath.ValidateFolderID(folderID); err != nil {
+		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: err.Error()})
+		return
+	}
+
+	client, port, err := s.httpClient(proxyPort)
 	if err != nil {
-		return nil, err
+		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: err.Error()})
+		return
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("pixiv 返回 HTTP %d", resp.StatusCode)
+
+	workers = s.resolveWorkers(workers)
+	notify(ProgressEvent{
+		Type:       "info",
+		TaskID:     taskID,
+		FolderID:   folderID,
+		IllustType: illustType,
+		Error:      fmt.Sprintf("使用代理 %s:%d，并发 %d 线程", s.cfg.ProxyHost, port, workers),
+	})
+
+	taskDir := filepath.Join(s.cfg.DownloadDir, folderID)
+	_ = os.MkdirAll(taskDir, 0o755)
+	name := folderID
+	if title != "" && title != folderID {
+		name = title
 	}
-	return decodeJSON(body)
+	_ = s.store.UpsertFolderTyped(folderID, name, taskDir, illustType, title, nil)
+
+	var successCount, failCount atomic.Int64
+	total := len(urls)
+
+	notifyCancelled := func() {
+		notify(ProgressEvent{
+			Type:         "cancelled",
+			TaskID:       taskID,
+			FolderID:     folderID,
+			IllustType:   illustType,
+			SuccessCount: int(successCount.Load()),
+			FailCount:    int(failCount.Load()),
+			Total:        total,
+			Error:        "下载已中断",
+			DownloadDir:  taskDir,
+		})
+	}
+
+	type job struct {
+		index  int
+		rawURL string
+	}
+
+	jobs := make(chan job)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				s.downloadOne(ctx, client, taskID, folderID, taskDir, j.index, total, j.rawURL, cookie, notify, &successCount, &failCount)
+				if ctx.Err() != nil {
+					return
+				}
+				if s.cfg.DelayMS > 0 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(time.Duration(s.cfg.DelayMS) * time.Millisecond):
+					}
+				}
+			}
+		}()
+	}
+
+dispatch:
+	for i, rawURL := range urls {
+		select {
+		case <-ctx.Done():
+			break dispatch
+		case jobs <- job{index: i, rawURL: rawURL}:
+		}
+	}
+	close(jobs)
+	wg.Wait()
+
+	if ctx.Err() != nil {
+		notifyCancelled()
+		return
+	}
+
+	notify(ProgressEvent{
+		Type:         "complete",
+		TaskID:       taskID,
+		FolderID:     folderID,
+		IllustType:   illustType,
+		SuccessCount: int(successCount.Load()),
+		FailCount:    int(failCount.Load()),
+		Total:        total,
+		DownloadDir:  taskDir,
+	})
+}
+
+func (s *Service) resolveWorkers(want int) int {
+	n := want
+	if n <= 0 {
+		n = s.cfg.Workers
+	}
+	if n < 1 {
+		n = 5
+	}
+	if n > maxWorkers {
+		n = maxWorkers
+	}
+	return n
+}
+
+func (s *Service) downloadOne(
+	ctx context.Context,
+	client *http.Client,
+	taskID, folderID, taskDir string,
+	index, total int,
+	rawURL, cookie string,
+	notify Notifier,
+	successCount, failCount *atomic.Int64,
+) {
+	filename := safepath.FilenameFromURL(rawURL)
+	savePath := filepath.Join(taskDir, filename)
+	base := strings.TrimSuffix(filename, filepath.Ext(filename))
+	current := index + 1
+
+	if existing, ok, err := s.store.FileExists(folderID, filename); err == nil && ok {
+		notify(ProgressEvent{
+			Type:     "skipped",
+			TaskID:   taskID,
+			Current:  current,
+			Total:    total,
+			Filename: existing,
+			URL:      rawURL,
+			Filepath: filepath.Join(taskDir, existing),
+		})
+		return
+	} else if pathExistsAnyExt(taskDir, base) {
+		existingName := findExistingName(taskDir, base)
+		info, _ := os.Stat(filepath.Join(taskDir, existingName))
+		var size int64
+		if info != nil {
+			size = info.Size()
+		}
+		_ = s.store.AddFile(folderID, existingName, size, filepath.Join(taskDir, existingName))
+		notify(ProgressEvent{
+			Type:     "skipped",
+			TaskID:   taskID,
+			Current:  current,
+			Total:    total,
+			Filename: existingName,
+			URL:      rawURL,
+			Filepath: filepath.Join(taskDir, existingName),
+		})
+		return
+	}
+
+	notify(ProgressEvent{
+		Type:     "start",
+		TaskID:   taskID,
+		Current:  current,
+		Total:    total,
+		Filename: filename,
+		URL:      rawURL,
+	})
+
+	finalPath, err := s.downloadImage(ctx, client, rawURL, savePath, cookie)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		failCount.Add(1)
+		notify(ProgressEvent{
+			Type:     "error",
+			TaskID:   taskID,
+			Current:  current,
+			Total:    total,
+			Filename: filename,
+			URL:      rawURL,
+			Error:    err.Error(),
+		})
+		return
+	}
+
+	successCount.Add(1)
+	info, _ := os.Stat(finalPath)
+	var size int64
+	if info != nil {
+		size = info.Size()
+	}
+	finalName := filepath.Base(finalPath)
+	_ = s.store.AddFile(folderID, finalName, size, finalPath)
+	notify(ProgressEvent{
+		Type:     "success",
+		TaskID:   taskID,
+		Current:  current,
+		Total:    total,
+		Filename: finalName,
+		URL:      rawURL,
+		Filepath: finalPath,
+	})
 }
 
 func (s *Service) httpClient(proxyPort int) (*http.Client, int, error) {
@@ -234,12 +483,30 @@ func (s *Service) httpClient(proxyPort int) (*http.Client, int, error) {
 		Scheme: "http",
 		Host:   net.JoinHostPort(s.cfg.ProxyHost, fmt.Sprintf("%d", port)),
 	}
-	client := &http.Client{
-		Timeout: time.Duration(s.cfg.TimeoutSec) * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(proxyURL),
-		},
+
+	headerTimeout := time.Duration(s.cfg.TimeoutSec) * time.Second
+	if headerTimeout <= 0 {
+		headerTimeout = 60 * time.Second
 	}
+
+	// Do not set Client.Timeout: it covers the entire request including body
+	// reads and truncates large Pixiv originals ("context deadline exceeded
+	// while reading body"). Cancellation uses the per-request context.
+	transport := &http.Transport{
+		Proxy: http.ProxyURL(proxyURL),
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: headerTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: maxWorkers,
+		MaxConnsPerHost:     maxWorkers,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	client := &http.Client{Transport: transport}
 	return client, port, nil
 }
 
@@ -323,6 +590,33 @@ func (s *Service) downloadImage(ctx context.Context, client *http.Client, rawURL
 }
 
 func (s *Service) downloadOnce(ctx context.Context, client *http.Client, rawURL, savePath, cookie string) error {
+	var lastErr error
+	for attempt := 1; attempt <= maxDownloadAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := s.downloadAttempt(ctx, client, rawURL, savePath, cookie)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !isRetryableDownloadErr(err) || attempt == maxDownloadAttempts {
+			return err
+		}
+		backoff := time.Duration(attempt) * time.Second
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+		}
+	}
+	return lastErr
+}
+
+func (s *Service) downloadAttempt(ctx context.Context, client *http.Client, rawURL, savePath, cookie string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
@@ -338,6 +632,9 @@ func (s *Service) downloadOnce(ctx context.Context, client *http.Client, rawURL,
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -361,6 +658,37 @@ func (s *Service) downloadOnce(ctx context.Context, client *http.Client, rawURL,
 		return closeErr
 	}
 	return os.Rename(tmp, savePath)
+}
+
+func isRetryableDownloadErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "Client.Timeout"),
+		strings.Contains(msg, "context deadline exceeded"),
+		strings.Contains(msg, "connection reset"),
+		strings.Contains(msg, "connection refused"),
+		strings.Contains(msg, "TLS handshake timeout"),
+		strings.Contains(msg, "i/o timeout"),
+		strings.Contains(msg, "EOF"),
+		strings.Contains(msg, "HTTP 429"),
+		strings.Contains(msg, "HTTP 503"):
+		return true
+	default:
+		return false
+	}
 }
 
 var extInURL = regexp.MustCompile(`\.(jpg|png)(?:\?|$)`)

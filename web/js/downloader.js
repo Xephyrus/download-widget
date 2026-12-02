@@ -403,13 +403,15 @@ window.setInterval(() => {
 }, 5000);
 
 async function restoreForm() {
-  for (const key of ['url', 'count', 'taskName', 'cookie', 'proxyPort']) {
+  for (const key of ['url', 'count', 'workers', 'taskName', 'cookie', 'proxyPort']) {
     const v = localStorage.getItem(key);
     if (v) {
       const input = document.getElementById(key);
       if (input) input.value = v;
     }
   }
+  const workersEl = document.getElementById('workers');
+  if (workersEl && !workersEl.value) workersEl.value = '5';
 
   let wantRedownload = false;
   let taskName = '';

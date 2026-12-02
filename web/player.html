@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>动图播放 · Pixiv Shelf</title>
+    <meta name="description" content="Pixiv Shelf Ugoira 动图播放器。" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('pixiv-shelf-theme');
+          if (t !== 'light' && t !== 'dark') {
+            t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          }
+          document.documentElement.setAttribute('data-theme', t);
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      })();
+    </script>
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#0f7460" />
+    <link rel="stylesheet" href="/static/app.css?v=40" />
+    <script type="module" src="/static/js/player.js?v=37"></script>
+  </head>
+  <body class="page-player">
+    <div
+      class="page-scrollbar"
+      data-page-scrollbar
+      hidden
+      aria-hidden="true"
+    >
+      <div class="page-scrollbar__bar" data-scrollbar-bar>
+        <div class="page-scrollbar__thumb" data-scrollbar-thumb></div>
+      </div>
+    </div>
+    <div class="shell">
+      <nav class="topnav">
+        <a class="brand" href="/"><img class="brand-mark" src="/static/logo.svg" width="28" height="28" alt="" />Pixiv Shelf</a>
+        <div class="topnav-right">
+          <div class="nav-links">
+            <a href="/">图库</a>
+            <a href="/download">下载</a>
+          </div>
+          <button type="button" class="theme-toggle" id="themeToggle" aria-label="切换主题">
+            <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5z"></path>
+            </svg>
+            <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
+            </svg>
+          </button>
+        </div>
+      </nav>
+
+      <main id="main" class="player-page">
+        <div class="player-shell">
+          <div class="player-toolbar">
+            <button id="playerBackButton" class="btn btn-ghost" type="button">返回</button>
+            <a class="btn btn-ghost" href="/download?taskName=<!--SSR_ID_START--><!--SSR_ID_END-->&amp;redownload=1">重新下载</a>
+          </div>
+
+          <section class="player" aria-label="动画播放器">
+            <header class="player-header">
+              <h1>Ugoira Player</h1>
+              <span id="character"><!--SSR_TITLE_START--><!--SSR_TITLE_END--></span>
+              <span class="frame-counter" id="frameCounter" aria-live="polite">加载中…</span>
+            </header>
+            <div class="stage">
+              <img
+                id="posterFrame"
+                src="<!--SSR_POSTER_START--><!--SSR_POSTER_END-->"
+                alt="动画帧"
+                decoding="async"
+                fetchpriority="high"
+                class="active"
+              />
+              <canvas id="animationCanvas" hidden aria-label="动图画面"></canvas>
+            </div>
+            <div class="progress-track" aria-hidden="true">
+              <div class="progress" id="progress"></div>
+            </div>
+            <footer class="player-controls">
+              <div class="control-group">
+                <button id="playPauseButton" class="btn btn-primary" type="button" aria-pressed="false" disabled>
+                  播放
+                </button>
+                <span class="hint">空格键播放 / 暂停</span>
+              </div>
+              <span class="frame-counter" id="frameDelay">45 ms / 帧</span>
+            </footer>
+          </section>
+        </div>
+      </main>
+    </div>
+    <script>
+      window.animationData = <!--SSR_ANIM_START-->{"error":false,"message":"","body":{"frameBase":"","frames":[]}}<!--SSR_ANIM_END-->;
+    </script>
+  </body>
+</html>

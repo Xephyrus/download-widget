@@ -11,7 +11,15 @@ type runningTask struct {
 	folderID string
 }
 
-func (s *Server) startDownloadTask(taskID string, urls []string, cookie, taskName string, redownload bool, proxyPort int) {
+func (s *Server) startDownloadTask(taskID string, urls []string, cookie, taskName string, redownload bool, proxyPort, workers int) {
+	s.startDownload(taskID, urls, cookie, taskName, redownload, proxyPort, workers, false)
+}
+
+func (s *Server) startDownloadByID(taskID, artworkID, cookie string, redownload bool, proxyPort, workers int) {
+	s.startDownload(taskID, nil, cookie, artworkID, redownload, proxyPort, workers, true)
+}
+
+func (s *Server) startDownload(taskID string, urls []string, cookie, taskName string, redownload bool, proxyPort, workers int, byID bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	folderID := taskName
 	if folderID == "" {
@@ -33,10 +41,15 @@ func (s *Server) startDownloadTask(taskID string, urls []string, cookie, taskNam
 			cancel()
 		}()
 		if redownload {
+			total := len(urls)
+			if byID {
+				total = 1
+			}
 			s.broadcastHTMX(downloader.ProgressEvent{
-				Type:   "clearing",
-				TaskID: taskID,
-				Total:  len(urls),
+				Type:     "clearing",
+				TaskID:   taskID,
+				FolderID: folderID,
+				Total:    total,
 			})
 			if err := s.clearFolderContents(folderID); err != nil {
 				s.broadcastHTMX(downloader.ProgressEvent{
@@ -47,7 +60,11 @@ func (s *Server) startDownloadTask(taskID string, urls []string, cookie, taskNam
 				return
 			}
 		}
-		s.dl.BatchDownload(ctx, taskID, urls, cookie, taskName, proxyPort, s.broadcastHTMX)
+		if byID {
+			s.dl.DownloadByID(ctx, taskID, folderID, cookie, proxyPort, workers, s.broadcastHTMX)
+			return
+		}
+		s.dl.BatchDownload(ctx, taskID, urls, cookie, taskName, proxyPort, workers, s.broadcastHTMX)
 	}()
 }
 

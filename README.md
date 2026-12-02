@@ -7,10 +7,10 @@
 
 ## 功能概览
 
-- **图库列表**：搜索 / 标签 / 排序 / 分页；筛选条件写入地址栏，刷新后保持；列表中标签仅展示并可点选筛选；删除文件夹并同步索引
+- **图库列表**：搜索 / 标签 / 作品类型 / 排序 / 分页；筛选条件写入地址栏，刷新后保持；显示 ILLUST / MANGA / UGOIRA 类型标记；删除文件夹并同步索引
 - **作品标签**：作品页芯片编辑；回车添加、点 × 移除（可短时撤销）；变更自动保存到数据库；支持多标签
-- **批量下载**：填写原图 URL / Cookie / 任务名；WebSocket 实时日志与进度条；可中断；支持「重新下载」（清空同任务目录后重下）；无固定下载数量上限
-- **作品画廊**：缩略图 + Fancybox（Hash 深链）；可从作品页跳转重新下载
+- **批量下载**：输入 Pixiv 作品 ID 自动识别 ILLUST / MANGA / UGOIRA 并下载；也支持手动填写原图 URL；并发数默认 5、上限 8；WebSocket 实时日志与进度条；可中断或重新下载
+- **作品画廊与动图播放**：作品页提供缩略图、Fancybox（Hash 深链）和标签编辑；UGOIRA 解压为帧图并可在内置播放器中播放
 - **磁盘同步**：启动时可扫描 `DOWNLOAD_DIR` 重建索引（保留自定义名称与标签）；空目录 / 错误路径不会误清空已有索引
 
 ## 环境
@@ -58,7 +58,8 @@ export SYNC_ON_START=1
 | --- | --- |
 | `/` | 图库列表（筛选 / 排序 / 分页；查询参数可分享、可刷新保持） |
 | `/download` | 批量下载（表单 + `hx-ws` 日志） |
-| `/artworks/:id` | 作品画廊 + 标签编辑 |
+| `/artworks/:id` | 作品画廊 + 标签编辑；UGOIRA 自动跳转至播放器 |
+| `/play/:id` | UGOIRA 动图播放器 |
 
 常用列表 URL 示例：`/?search=关键词`、`/?tag=标签名`、`/?tag=标签名&page=2`。
 
@@ -138,13 +139,13 @@ scripts/                # 后台启动 / 计划任务自启 / systemd 单元
 internal/
   config/               # 环境变量
   db/                   # bbolt 索引、标签、SyncFromDisk
-  downloader/           # Pixiv 批量下载
+  downloader/           # Pixiv 作品信息、批量下载、UGOIRA 解压
   safepath/             # 路径 / 文件名校验
-  server/               # HTTP、HTMX partial、WS、缩略图、标签 API
+  server/               # HTTP、HTMX partial、WS、缩略图、标签 API、动图播放器
 web/
-  *.html                # 页面
+  *.html                # 图库、作品画廊、下载、动图播放器
   app.css
-  js/                   # ES Module（boot / theme / scrollbar / list / artworks / tags-editor / downloader）
+  js/                   # ES Module（boot / theme / scrollbar / list / artworks / tags-editor / downloader / player）
   vendor/               # htmx、hx-ws、fancybox（官方原版，不改源码）
 ```
 
@@ -159,8 +160,9 @@ web/
 | `DOWNLOAD_DIR` | `./downloads` | 图片目录（缩略图缓存在其下 `.thumbs/`） |
 | `DB_PATH` | `./data/pixiv.db` | bbolt 库文件 |
 | `WEB_DIR` | `./web` | 静态前端目录 |
-| `DOWNLOAD_DELAY_MS` | `1000` | 下载间隔 |
-| `DOWNLOAD_TIMEOUT_SEC` | `30` | 单请求超时 |
+| `DOWNLOAD_DELAY_MS` | `200` | 每个线程完成一张后的间隔 |
+| `DOWNLOAD_TIMEOUT_SEC` | `60` | 响应头超时（读 body 不限；可中断取消） |
+| `DOWNLOAD_WORKERS` | `5` | 并发下载线程数（1–8；下载页可覆盖） |
 | `SYNC_ON_START` | `1`（示例配置常为 `0`） | 启动时同步磁盘→数据库，并压缩库文件；设 `0` 可跳过 |
 
 说明：
@@ -174,7 +176,7 @@ web/
 
 ## 前端
 
-- 入口：`web/js/list.js`、`artworks.js`、`downloader.js`（`type="module"`）
+- 入口：`web/js/list.js`、`artworks.js`、`downloader.js`、`player.js`（`type="module"`）
 - 公共：`boot.js` → 主题 + 自定义滚动条（移动端改用系统滚动条）
 - 标签：`tags-editor.js`（作品页自动保存；仅 × 可移除，支持短时撤销）
 - 交互：
@@ -206,19 +208,30 @@ web/
 **JSON**
 
 - `GET /api/list`
+- `GET /api/list?illustType=0|1|2` — 按作品类型筛选（ILLUST / MANGA / UGOIRA）
 - `GET /api/tags` — 全部标签（去重）
 - `GET|POST|PUT /api/folders/:id/tags` — 读写作品标签（JSON 或表单）
-- `POST /api/download`
+- `POST /api/download` — 启动下载；支持作品 ID 或原图 URL 列表
+- `POST /api/download/cancel` — 中断下载
 - `GET /api/artworks/:id`
-- `GET /api/artwork-id/:id`（需 Cookie 头；下载页自动填充 URL / 页数）
+- `GET /api/artwork-id/:id` — 查询 Pixiv 作品信息（可用 `X-Pixiv-Cookie` 请求头）
 - `DELETE /api/delete/:id`
 
 ## 下载页要点
 
+- 输入纯数字作品 ID 后，服务端读取 Pixiv 作品类型：ILLUST / MANGA 下载原图，MANGA 自动下载全部页面；UGOIRA 下载并安全解压帧图
+- ILLUST / MANGA 保存到 `DOWNLOAD_DIR/{id}/`；UGOIRA 保存到 `DOWNLOAD_DIR/{id}_ugoira1920x1080/`，解压后删除 ZIP
+- 也可手动填写第一张原图 URL 和图片数量；下载并发数为 1–8，默认 5
 - 表单 `POST /partials/download` 启动任务；进度条与日志经 WebSocket 推送 HTML / JSON `content`
 - 任务状态带 `data-download-task` / `data-download-state`，完成时更新徽章与完成提示
 - 从作品页带 `?taskName=&redownload=1` 进入时可自动填充并提交（需已保存 Cookie）
 - 「重新下载」只取消并清空**同一任务目录**，不会误伤其它任务
+
+## 动图播放器
+
+- 已下载的 UGOIRA 作品可通过 `/play/:id` 播放；访问对应的 `/artworks/:id` 也会自动跳转
+- 播放器按 Pixiv 帧延迟播放，并支持播放 / 暂停、进度显示和返回图库
+- 播放帧来自本地解压目录，不需要再次访问 Pixiv；播放器会按设备类型调整预加载并发
 
 ## 作品标签要点
 

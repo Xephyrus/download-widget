@@ -26,6 +26,16 @@ func (s *Server) resolveFolderPath(folderID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
+	// Prefer DB path (ugoira lives under {id}_ugoira1920x1080 while id stays numeric).
+	if folder, err := s.store.GetFolder(folderID); err == nil && folder != nil && folder.Path != "" {
+		if absDB, ok := safepath.PathAllowedAsFolder(absRoot, folderID, folder.Path); ok {
+			if st, err := os.Stat(absDB); err == nil && st.IsDir() {
+				return absDB, nil
+			}
+		}
+	}
+
 	joined := filepath.Join(absRoot, folderID)
 	if !pathUnderRoot(absRoot, joined) {
 		return "", errPathForbidden
@@ -34,12 +44,10 @@ func (s *Server) resolveFolderPath(folderID string) (string, error) {
 		return joined, nil
 	}
 
-	// DOWNLOAD_DIR may differ from where files were indexed; fall back to DB path.
-	if folder, err := s.store.GetFolder(folderID); err == nil && folder != nil {
-		if absDB, ok := safepath.PathAllowedAsFolder(absRoot, folderID, folder.Path); ok {
-			if st, err := os.Stat(absDB); err == nil && st.IsDir() {
-				return absDB, nil
-			}
+	ugoira := filepath.Join(absRoot, folderID+"_ugoira1920x1080")
+	if pathUnderRoot(absRoot, ugoira) {
+		if st, err := os.Stat(ugoira); err == nil && st.IsDir() {
+			return ugoira, nil
 		}
 	}
 

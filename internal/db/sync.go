@@ -82,17 +82,28 @@ func (s *Store) SyncFromDisk(downloadDir string) (folders int, files int, err er
 		for _, item := range scanned {
 			folderID := item.id
 			folderPath := item.path
+			illustType := IllustTypeIllust
+			if ugoiraID, ok := ParseUgoiraDirID(folderID); ok {
+				folderID = ugoiraID
+				illustType = IllustTypeUgoira
+			}
 			created, modified := diskTimes(item.info)
 			rec := folderRec{
 				Path:       s.compactFolderPath(folderID, folderPath),
 				CreatedAt:  created.Unix(),
 				ModifiedAt: modified.Unix(),
+				IllustType: illustType,
 			}
-			// Preserve custom metadata (name / tags) across disk sync.
+			// Preserve custom metadata (name / tags / title / meta) across disk sync.
 			if raw := fb.Get([]byte(folderID)); raw != nil {
 				if prev, ok := decodeFolder(raw); ok {
 					rec.Name = prev.Name
 					rec.Tags = prev.Tags
+					rec.Title = prev.Title
+					rec.Meta = prev.Meta
+					if illustType != IllustTypeUgoira && prev.IllustType > 0 {
+						rec.IllustType = prev.IllustType
+					}
 				}
 			}
 			if err := putFolder(fb, folderID, rec); err != nil {

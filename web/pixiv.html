@@ -24,9 +24,9 @@
     <link rel="manifest" href="/site.webmanifest" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <meta name="theme-color" content="#0f7460" />
-    <link rel="stylesheet" href="/static/app.css?v=35" />
+    <link rel="stylesheet" href="/static/app.css?v=40" />
     <script src="/static/vendor/htmx.min.js" defer></script>
-    <script type="module" src="/static/js/list.js?v=35"></script>
+    <script type="module" src="/static/js/list.js?v=37"></script>
   </head>
   <body>
     <div
@@ -124,6 +124,15 @@
             />
           </div>
           <div class="filter-group">
+            <label for="illustTypeFilter">类型</label>
+            <select name="illustType" id="illustTypeFilter">
+              <option value="">全部</option>
+              <option value="0">ILLUST</option>
+              <option value="1">MANGA</option>
+              <option value="2">UGOIRA</option>
+            </select>
+          </div>
+          <div class="filter-group">
             <label for="pageSizeSelect">每页</label>
             <select name="pageSize" id="pageSizeSelect">
               <option value="10">10</option>
@@ -161,7 +170,7 @@
             type="button"
             class="btn btn-reset"
             id="resetFilters"
-            hx-get="/partials/list?pageSize=20&sortBy=createdAt&sortOrder=desc"
+            hx-get="/partials/list?pageSize=20&sortBy=createdAt&sortOrder=desc&illustType="
             hx-target="#tableBody"
             hx-swap="innerHTML settle:0s"
             hx-indicator="#tableContainer"

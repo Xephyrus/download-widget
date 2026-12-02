@@ -6,13 +6,16 @@ import (
 	"strconv"
 )
 
+const MaxWorkers = 8
+
 type Config struct {
 	Host        string
 	Port        string
 	ProxyHost   string
 	ProxyPort   int
 	DelayMS     int
-	TimeoutSec  int
+	TimeoutSec  int // response header timeout; body read is not capped by this
+	Workers     int // concurrent download workers
 	DownloadDir string
 	DBPath      string
 	WebDir      string
@@ -26,11 +29,18 @@ func Load() Config {
 		Port:        getenv("PORT", "7892"),
 		ProxyHost:   getenv("PROXY_HOST", "127.0.0.1"),
 		ProxyPort:   getenvInt("PROXY_PORT", 7897),
-		DelayMS:     getenvInt("DOWNLOAD_DELAY_MS", 1000),
-		TimeoutSec:  getenvInt("DOWNLOAD_TIMEOUT_SEC", 30),
+		DelayMS:     getenvInt("DOWNLOAD_DELAY_MS", 200),
+		TimeoutSec:  getenvInt("DOWNLOAD_TIMEOUT_SEC", 60),
+		Workers:     getenvInt("DOWNLOAD_WORKERS", 5),
 		DownloadDir: getenv("DOWNLOAD_DIR", filepath.Join(root, "downloads")),
 		DBPath:      getenv("DB_PATH", filepath.Join(root, "data", "pixiv.db")),
 		WebDir:      getenv("WEB_DIR", filepath.Join(root, "web")),
+	}
+	if cfg.Workers < 1 {
+		cfg.Workers = 5
+	}
+	if cfg.Workers > MaxWorkers {
+		cfg.Workers = MaxWorkers
 	}
 	return cfg
 }

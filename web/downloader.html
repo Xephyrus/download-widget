@@ -29,7 +29,7 @@
       name="htmx-config"
       content="ws.pauseOnBackground:false ws.reconnect:true ws.reconnectDelay:500ms ws.reconnectMaxDelay:15s"
     />
-    <link rel="stylesheet" href="/static/app.css?v=23" />
+    <link rel="stylesheet" href="/static/app.css?v=40" />
     <script src="/static/vendor/htmx.min.js" defer></script>
     <script defer>
       // Reinforce official config after htmx loads, before hx-ws initializes.
@@ -44,7 +44,7 @@
       })();
     </script>
     <script src="/static/vendor/hx-ws.min.js?v=20" defer></script>
-    <script type="module" src="/static/js/downloader.js?v=23"></script>
+    <script type="module" src="/static/js/downloader.js?v=37"></script>
   </head>
   <body>
     <div
@@ -84,9 +84,9 @@
       </nav>
 
       <main id="main">
-      <header class="page-hero">
+      <header class="page-hero page-hero--compact">
         <h1>批量下载</h1>
-        <p>填写原图 URL 与 Cookie，进度会实时推送到右侧日志。</p>
+        <p>作品 ID 自动识别 ILLUST / MANGA / UGOIRA；也可粘贴原图 URL，进度见右侧。</p>
       </header>
 
       <div class="download-layout">
@@ -109,17 +109,35 @@
                 hx-on:change="localStorage.setItem('url', this.value)"
               ></textarea>
             </div>
-            <div class="form-group">
-              <label class="field-label" for="count">图片数量</label>
-              <input
-                id="count"
-                name="count"
-                type="number"
-                min="1"
-                step="1"
-                placeholder="例如 12"
-                hx-on:change="localStorage.setItem('count', this.value)"
-              />
+            <div class="download-settings-row">
+              <div class="form-group">
+                <label class="field-label" for="count">图片数量</label>
+                <input
+                  id="count"
+                  name="count"
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="例如 12"
+                  hx-on:change="localStorage.setItem('count', this.value)"
+                />
+              </div>
+              <div class="form-group">
+                <div class="field-label-row">
+                  <label class="field-label" for="workers">并发线程数</label>
+                  <p class="field-hint">默认 5 · 上限 8</p>
+                </div>
+                <input
+                  id="workers"
+                  name="workers"
+                  type="number"
+                  min="1"
+                  max="8"
+                  step="1"
+                  value="5"
+                  hx-on:change="localStorage.setItem('workers', this.value)"
+                />
+              </div>
             </div>
             <div class="form-group">
               <label class="field-label" for="cookie">Pixiv Cookie</label>
@@ -132,7 +150,10 @@
               />
             </div>
             <div class="form-group">
-              <label class="field-label" for="proxyPort">代理端口</label>
+              <div class="field-label-row">
+                <label class="field-label" for="proxyPort">代理端口</label>
+                <p class="field-hint">默认自动检测，可手动选择</p>
+              </div>
               <select
                 id="proxyPort"
                 name="proxyPort"
@@ -142,15 +163,17 @@
                 <option value="7897">127.0.0.1:7897</option>
                 <option value="7890">127.0.0.1:7890</option>
               </select>
-              <p class="field-hint">本机多开 VPN 时可选手动端口；默认自动探测可用端口。</p>
             </div>
             <div class="form-group">
-              <label class="field-label" for="taskName">任务名称 / 作品 ID</label>
+              <div class="field-label-row">
+                <label class="field-label" for="taskName">任务名称 / 作品 ID</label>
+                <p class="field-hint">数字 ID 自动分类；动图单独存放</p>
+              </div>
               <input
                 type="text"
                 id="taskName"
                 name="taskName"
-                placeholder="作品 ID，可自动填充 URL 与页数"
+                placeholder="作品 ID（推荐）：自动分类并下载"
                 hx-on:change="localStorage.setItem('taskName', this.value); window.fillFromArtworkId(this.value)"
                 hx-on:keydown="if(event.key==='Enter'){ event.preventDefault(); this.dispatchEvent(new Event('change')); }"
               />

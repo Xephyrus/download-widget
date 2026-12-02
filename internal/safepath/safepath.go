@@ -88,7 +88,8 @@ func PathAllowedAsFolder(downloadRoot, folderID, storedPath string) (abs string,
 	if err != nil {
 		return "", false
 	}
-	if !strings.EqualFold(filepath.Base(abs), folderID) {
+	base := filepath.Base(abs)
+	if !folderPathBaseOK(folderID, base) {
 		return "", false
 	}
 	for _, part := range strings.Split(abs, string(filepath.Separator)) {
@@ -115,4 +116,12 @@ func pathUnder(root, path string) bool {
 	}
 	sep := string(filepath.Separator)
 	return !strings.HasPrefix(rel, ".."+sep)
+}
+
+// folderPathBaseOK allows DOWNLOAD_DIR/{id} or DOWNLOAD_DIR/{id}_ugoira1920x1080.
+func folderPathBaseOK(folderID, base string) bool {
+	if strings.EqualFold(base, folderID) {
+		return true
+	}
+	return strings.EqualFold(base, folderID+"_ugoira1920x1080")
 }

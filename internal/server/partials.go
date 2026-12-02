@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Xephyrus/download-widget/internal/config"
 	"github.com/Xephyrus/download-widget/internal/db"
+	"github.com/Xephyrus/download-widget/internal/downloader"
 	"github.com/Xephyrus/download-widget/internal/safepath"
 )
 
@@ -150,12 +152,6 @@ func (s *Server) handlePartialsDownload(w http.ResponseWriter, r *http.Request) 
 		s.rend.render(w, "download_error", map[string]any{"Message": "请输入 Pixiv Cookie"})
 		return
 	}
-	urls, err := generatePixivURLs(sample, count)
-	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		s.rend.render(w, "download_error", map[string]any{"Message": err.Error()})
-		return
-	}
 	if taskName == "" {
 		taskName = fmt.Sprintf("task_%d", time.Now().UnixMilli())
 	}
@@ -176,9 +172,21 @@ func (s *Server) handlePartialsDownload(w http.ResponseWriter, r *http.Request) 
 		s.rend.render(w, "download_error", map[string]any{"Message": err.Error()})
 		return
 	}
+	workers := parseWorkers(r.FormValue("workers"), s.cfg.Workers)
 
 	taskID := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	s.startDownloadTask(taskID, urls, cookie, taskName, redownload, proxyPort)
+	byID := downloader.IsArtworkID(taskName)
+	if byID {
+		s.startDownloadByID(taskID, taskName, cookie, redownload, proxyPort, workers)
+	} else {
+		urls, genErr := generatePixivURLs(sample, count)
+		if genErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			s.rend.render(w, "download_error", map[string]any{"Message": genErr.Error()})
+			return
+		}
+		s.startDownloadTask(taskID, urls, cookie, taskName, redownload, proxyPort, workers)
+	}
 	s.rend.render(w, "download_submitted", map[string]any{
 		"TaskID":     taskID,
 		"Redownload": redownload,
@@ -198,6 +206,27 @@ func parseProxyPort(v string) (int, error) {
 		return 0, fmt.Errorf("不支持的代理端口 %d（可选 7897 / 7890）", n)
 	}
 	return n, nil
+}
+
+func parseWorkers(v string, fallback int) int {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		if fallback < 1 {
+			return 5
+		}
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		if fallback < 1 {
+			return 5
+		}
+		return fallback
+	}
+	if n > config.MaxWorkers {
+		return config.MaxWorkers
+	}
+	return n
 }
 
 func formTruthy(v string) bool {

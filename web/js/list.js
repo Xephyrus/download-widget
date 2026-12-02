@@ -1,10 +1,11 @@
-import { bootApp } from './boot.js?v=35';
+import { bootApp } from './boot.js?v=37';
 
 bootApp();
 
 const FILTER_KEYS = [
   'search',
   'tag',
+  'illustType',
   'pageSize',
   'sortBy',
   'sortOrder',
@@ -67,6 +68,7 @@ function hydrateFiltersFromUrl() {
 
   setVal('#searchInput', 'search');
   setVal('#tagFilter', 'tag');
+  setVal('#illustTypeFilter', 'illustType');
   setVal('#pageSizeSelect', 'pageSize');
   setVal('#sortBySelect', 'sortBy');
   setVal('#sortOrderSelect', 'sortOrder');

@@ -129,6 +129,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/", s.handleIndex)
 	s.mux.HandleFunc("/download", s.handleDownloaderPage)
 	s.mux.HandleFunc("/artworks/", s.handleArtworksPage)
+	s.mux.HandleFunc("/play/", s.handlePlayPage)
 
 	s.mux.HandleFunc("/partials/list", s.handlePartialsList)
 	s.mux.HandleFunc("/partials/folders/", s.handlePartialsFolders)
@@ -230,18 +231,24 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleArtworksPage(w http.ResponseWriter, r *http.Request) {
+	id, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/artworks/"))
+	if err != nil {
+		id = ""
+	}
+	id = strings.Trim(strings.TrimSpace(id), "/")
+	if id != "" {
+		if folder, gerr := s.store.GetFolder(id); gerr == nil && folder != nil && folder.IllustType == db.IllustTypeUgoira {
+			http.Redirect(w, r, "/play/"+url.PathEscape(id), http.StatusFound)
+			return
+		}
+	}
+
 	raw, err := os.ReadFile(filepath.Join(s.cfg.WebDir, "artworks.html"))
 	if err != nil {
 		http.Error(w, "page not found", http.StatusInternalServerError)
 		return
 	}
 	html := string(raw)
-
-	id, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/artworks/"))
-	if err != nil {
-		id = ""
-	}
-	id = strings.Trim(strings.TrimSpace(id), "/")
 
 	data := map[string]any{"ID": id}
 	if id == "" {
@@ -346,13 +353,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		TaskName   string   `json:"taskName"`
 		Redownload bool     `json:"redownload"`
 		ProxyPort  int      `json:"proxyPort"`
+		Workers    int      `json:"workers"`
+		ByID       bool     `json:"byId"`
 	}
 	if err := jsonDecode(r, &req); err != nil {
 		writeJSONErr(w, http.StatusBadRequest, "无效的请求体")
-		return
-	}
-	if len(req.URLs) == 0 {
-		writeJSONErr(w, http.StatusBadRequest, "请提供有效的URL列表")
 		return
 	}
 	if strings.TrimSpace(req.Cookie) == "" {
@@ -367,10 +372,19 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSONErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	byID := req.ByID || downloader.IsArtworkID(taskName)
+	if !byID && len(req.URLs) == 0 {
+		writeJSONErr(w, http.StatusBadRequest, "请提供有效的URL列表")
+		return
+	}
 	proxyPort := req.ProxyPort
 	if proxyPort != 0 && proxyPort != 7890 && proxyPort != 7897 {
 		writeJSONErr(w, http.StatusBadRequest, "不支持的代理端口（可选 7897 / 7890）")
 		return
+	}
+	workers := parseWorkers("", s.cfg.Workers)
+	if req.Workers > 0 {
+		workers = parseWorkers(strconv.Itoa(req.Workers), workers)
 	}
 	if req.Redownload {
 		s.cancelDownloadTasksForFolder(taskName)
@@ -380,9 +394,15 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		"taskId":     taskID,
 		"redownload": req.Redownload,
 		"proxyPort":  proxyPort,
+		"workers":    workers,
+		"byId":       byID,
 		"message":    "任务已开始，将通过WebSocket推送进度",
 	})
-	s.startDownloadTask(taskID, req.URLs, req.Cookie, taskName, req.Redownload, proxyPort)
+	if byID {
+		s.startDownloadByID(taskID, taskName, req.Cookie, req.Redownload, proxyPort, workers)
+		return
+	}
+	s.startDownloadTask(taskID, req.URLs, req.Cookie, taskName, req.Redownload, proxyPort, workers)
 }
 
 func (s *Server) handleAPIDownloadCancel(w http.ResponseWriter, r *http.Request) {

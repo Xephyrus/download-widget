@@ -25,12 +25,16 @@ type renderer struct {
 
 func newRenderer() (*renderer, error) {
 	funcMap := template.FuncMap{
-		"formatSize": formatFileSize,
-		"formatTime": formatDateTime,
-		"urlquery":   url.QueryEscape,
-		"urlpath":    url.PathEscape,
-		"joinTags":   joinTagsCSV,
-		"add":        func(a, b int) int { return a + b },
+		"formatSize":       formatFileSize,
+		"formatTime":       formatDateTime,
+		"urlquery":         url.QueryEscape,
+		"urlpath":          url.PathEscape,
+		"joinTags":         joinTagsCSV,
+		"add":              func(a, b int) int { return a + b },
+		"viewPath":        db.ViewPath,
+		"illustTypeLabel": db.IllustTypeLabel,
+		"illustTypeClass": illustTypeClass,
+		"isUgoira":        func(t int) bool { return t == db.IllustTypeUgoira },
 	}
 	tmpl, err := template.New("root").Funcs(funcMap).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
@@ -92,9 +96,20 @@ func formatDateTime(t time.Time) string {
 	return t.Local().Format("2006/01/02 15:04")
 }
 
+func illustTypeClass(t int) string {
+	switch t {
+	case db.IllustTypeUgoira:
+		return "ugoira"
+	case db.IllustTypeManga:
+		return "manga"
+	default:
+		return "illust"
+	}
+}
+
 func buildListQuery(q url.Values) string {
 	vals := url.Values{}
-	for _, key := range []string{"pageSize", "sortBy", "sortOrder", "search", "tag", "minFileCount", "maxFileCount", "exactMatch", "startDate", "endDate"} {
+	for _, key := range []string{"pageSize", "sortBy", "sortOrder", "search", "tag", "illustType", "minFileCount", "maxFileCount", "exactMatch", "startDate", "endDate"} {
 		if v := strings.TrimSpace(q.Get(key)); v != "" {
 			vals.Set(key, v)
 		}
@@ -222,10 +237,21 @@ func statusFromEvent(ev downloader.ProgressEvent) (class, icon, message, linkHre
 	case "skipped":
 		return "status-start", "↷", fmt.Sprintf("已存在跳过：%s（%d/%d）", ev.Filename, ev.Current, ev.Total), "", ""
 	case "complete":
-		folderID := filepath.Base(strings.TrimSpace(ev.DownloadDir))
+		folderID := strings.TrimSpace(ev.FolderID)
+		if folderID == "" {
+			folderID = filepath.Base(strings.TrimSpace(ev.DownloadDir))
+			if id, ok := db.ParseUgoiraDirID(folderID); ok {
+				folderID = id
+			}
+		}
 		msg := fmt.Sprintf("任务完成：成功 %d，失败 %d。", ev.SuccessCount, ev.FailCount)
 		if folderID != "" && folderID != "." && folderID != string(filepath.Separator) {
-			return "status-complete", "★", msg, "/artworks/" + url.PathEscape(folderID), "查看作品"
+			view := db.ViewPath(folderID, ev.IllustType)
+			linkText := "查看作品"
+			if ev.IllustType == db.IllustTypeUgoira {
+				linkText = "播放动图"
+			}
+			return "status-complete", "★", msg, view, linkText
 		}
 		return "status-complete", "★", msg, "", ""
 	case "cancelled":
