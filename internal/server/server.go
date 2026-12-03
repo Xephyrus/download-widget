@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html/template"
 	"net"
 	"net/http"
@@ -190,12 +189,21 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func injectSSR(html, start, end, content string) string {
-	i := strings.Index(html, start)
-	j := strings.Index(html, end)
-	if i < 0 || j < 0 || j < i {
-		return html
+	for {
+		i := strings.Index(html, start)
+		j := strings.Index(html, end)
+		if i < 0 || j < 0 || j < i {
+			return html
+		}
+		html = html[:i+len(start)] + "\n" + content + "\n" + html[j:]
+		// Advance past this replacement so identical markers elsewhere can be filled.
+		nextFrom := i + len(start) + 1 + len(content) + 1 + len(end)
+		if nextFrom >= len(html) {
+			return html
+		}
+		rest := injectSSR(html[nextFrom:], start, end, content)
+		return html[:nextFrom] + rest
 	}
-	return html[:i+len(start)] + "\n" + content + "\n" + html[j:]
 }
 
 func (s *Server) handleDownloaderPage(w http.ResponseWriter, r *http.Request) {
@@ -364,10 +372,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSONErr(w, http.StatusBadRequest, "请提供Pixiv Cookie")
 		return
 	}
-	taskName := strings.TrimSpace(req.TaskName)
-	if taskName == "" {
-		taskName = fmt.Sprintf("task_%d", time.Now().UnixMilli())
+	sampleURL := ""
+	if len(req.URLs) > 0 {
+		sampleURL = strings.TrimSpace(req.URLs[0])
 	}
+	taskName := resolveDownloadTaskName(strings.TrimSpace(req.TaskName), sampleURL)
 	if err := safepath.ValidateFolderID(taskName); err != nil {
 		writeJSONErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -399,7 +408,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		"message":    "任务已开始，将通过WebSocket推送进度",
 	})
 	if byID {
-		s.startDownloadByID(taskID, taskName, req.Cookie, req.Redownload, proxyPort, workers)
+		fallbackCount := len(req.URLs)
+		if fallbackCount < 1 {
+			fallbackCount = 1
+		}
+		s.startDownloadByID(taskID, taskName, req.Cookie, req.Redownload, proxyPort, workers, sampleURL, fallbackCount)
 		return
 	}
 	s.startDownloadTask(taskID, req.URLs, req.Cookie, taskName, req.Redownload, proxyPort, workers)

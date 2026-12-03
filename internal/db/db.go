@@ -34,7 +34,7 @@ const (
 type Folder struct {
 	ID         string          `json:"id"`
 	Name       string          `json:"name"`
-	Title      string          `json:"title,omitempty"`
+	Title      string          `json:"-"`
 	FileCount  int             `json:"fileCount"`
 	Size       int64           `json:"size"`
 	CreatedAt  time.Time       `json:"createdAt"`
@@ -248,7 +248,9 @@ func (s *Store) UpsertFolderTyped(id, name, path string, illustType int, title s
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketFolders)
 		rec := folderRec{Path: s.compactFolderPath(id, path), CreatedAt: createdAt, ModifiedAt: modifiedAt}
-		if name != "" && name != id {
+		// name == id / empty → display as id (Name stored empty). Custom names are rare and explicit.
+		useIDName := name == "" || name == id
+		if !useIDName {
 			rec.Name = name
 		}
 		if title != "" {
@@ -265,7 +267,9 @@ func (s *Store) UpsertFolderTyped(id, name, path string, illustType int, title s
 				rec.FileCount = prev.FileCount
 				rec.Size = prev.Size
 				rec.Tags = prev.Tags
-				if rec.Name == "" {
+				if useIDName {
+					rec.Name = ""
+				} else if rec.Name == "" {
 					rec.Name = prev.Name
 				}
 				if title == "" {

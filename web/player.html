@@ -24,8 +24,8 @@
     <link rel="manifest" href="/site.webmanifest" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <meta name="theme-color" content="#0f7460" />
-    <link rel="stylesheet" href="/static/app.css?v=40" />
-    <script type="module" src="/static/js/player.js?v=37"></script>
+    <link rel="stylesheet" href="/static/app.css?v=43" />
+    <script type="module" src="/static/js/player.js?v=43"></script>
   </head>
   <body class="page-player">
     <div
@@ -65,6 +65,11 @@
             <a class="btn btn-ghost" href="/download?taskName=<!--SSR_ID_START--><!--SSR_ID_END-->&amp;redownload=1">重新下载</a>
           </div>
 
+          <div class="player-meta">
+            <span>作品 ID</span>
+            <span class="pill" id="artworkId"><!--SSR_ID_START--><!--SSR_ID_END--></span>
+          </div>
+
           <section class="player" aria-label="动画播放器">
             <header class="player-header">
               <h1>Ugoira Player</h1>
@@ -95,6 +100,15 @@
               <span class="frame-counter" id="frameDelay">45 ms / 帧</span>
             </footer>
           </section>
+
+<!--SSR_TAGS_START-->
+          <div class="tags-panel" id="tagsPanel">
+            <div class="tags-panel-head">
+              <h2 class="tags-panel-title">标签</h2>
+              <p class="tags-panel-desc">加载中…</p>
+            </div>
+          </div>
+<!--SSR_TAGS_END-->
         </div>
       </main>
     </div>

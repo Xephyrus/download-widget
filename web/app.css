@@ -1084,6 +1084,13 @@ tbody tr.is-empty td {
   flex-shrink: 0;
 }
 
+.folder-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .folder-link {
   color: var(--text);
   font-weight: 560;
@@ -2545,6 +2552,32 @@ a.tag-chip:hover {
   flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 14px;
+}
+.player-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.player-meta .pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.page-player .tags-panel {
+  margin-top: 16px;
+  margin-bottom: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-solid);
 }
 .player {
   overflow: hidden;

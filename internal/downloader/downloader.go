@@ -161,7 +161,8 @@ dispatch:
 // DownloadByID fetches Pixiv metadata, classifies by illustType, then downloads.
 // Type 0/1 → still images under DOWNLOAD_DIR/{id}/
 // Type 2 → ugoira zip extract under DOWNLOAD_DIR/{id}_ugoira1920x1080/
-func (s *Service) DownloadByID(ctx context.Context, taskID, artworkID, cookie string, proxyPort, workers int, notify Notifier) {
+// fallbackURL/fallbackCount are used when the ajax body omits urls.original.
+func (s *Service) DownloadByID(ctx context.Context, taskID, artworkID, cookie string, proxyPort, workers int, fallbackURL string, fallbackCount int, notify Notifier) {
 	artworkID = normalizeArtworkID(artworkID)
 	if artworkID == "" {
 		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: "无效的作品 ID"})
@@ -171,9 +172,31 @@ func (s *Service) DownloadByID(ctx context.Context, taskID, artworkID, cookie st
 		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: "请输入 Pixiv Cookie"})
 		return
 	}
+	if !cookieHasPHPSESSID(cookie) {
+		notify(ProgressEvent{
+			Type:   "info",
+			TaskID: taskID,
+			Error:  "Cookie 似乎缺少 PHPSESSID（HttpOnly，不能用 document.cookie 复制）。若原图 URL 为空或 403，请从开发者工具 Network 请求头复制完整 Cookie。",
+		})
+	}
 
 	data, err := s.FetchArtwork(artworkID, cookie, proxyPort)
 	if err != nil {
+		// API failed but user already provided a still URL — download as illust.
+		if strings.TrimSpace(fallbackURL) != "" {
+			notify(ProgressEvent{
+				Type:   "info",
+				TaskID: taskID,
+				Error:  "作品信息获取失败（" + err.Error() + "），改用表单中的原图 URL 下载",
+			})
+			urls, genErr := expandPagedURLs(fallbackURL, fallbackCount)
+			if genErr != nil {
+				notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: genErr.Error()})
+				return
+			}
+			s.batchDownloadTyped(ctx, taskID, artworkID, artworkID, 0, urls, cookie, proxyPort, workers, notify)
+			return
+		}
 		notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: err.Error()})
 		return
 	}
@@ -185,20 +208,21 @@ func (s *Service) DownloadByID(ctx context.Context, taskID, artworkID, cookie st
 
 	switch illustTypeOf(body) {
 	case 0, 1:
-		urls, err := buildOriginalURLs(body)
+		urls, err := s.buildOriginalURLs(artworkID, body, cookie, proxyPort, fallbackURL, fallbackCount)
 		if err != nil {
 			notify(ProgressEvent{Type: "task_error", TaskID: taskID, Error: err.Error()})
 			return
 		}
 		title := titleOf(body, artworkID)
+		illustType := illustTypeOf(body)
 		notify(ProgressEvent{
 			Type:       "info",
 			TaskID:     taskID,
 			FolderID:   artworkID,
-			IllustType: illustTypeOf(body),
-			Error:      fmt.Sprintf("作品类型 %s · %s · %d 页", typeLabel(illustTypeOf(body)), title, len(urls)),
+			IllustType: illustType,
+			Error:      fmt.Sprintf("作品类型 %s · %s · %d 页", typeLabel(illustType), title, len(urls)),
 		})
-		s.batchDownloadTyped(ctx, taskID, artworkID, title, illustTypeOf(body), urls, cookie, proxyPort, workers, notify)
+		s.batchDownloadTyped(ctx, taskID, artworkID, title, illustType, urls, cookie, proxyPort, workers, notify)
 		if tags := extractTags(body); len(tags) > 0 {
 			_ = s.store.SetFolderTags(artworkID, tags)
 		}
@@ -224,12 +248,65 @@ func typeLabel(t int) string {
 	}
 }
 
-func buildOriginalURLs(body map[string]any) ([]string, error) {
+func (s *Service) buildOriginalURLs(artworkID string, body map[string]any, cookie string, proxyPort int, fallbackURL string, fallbackCount int) ([]string, error) {
+	count := pageCountOf(body)
 	original := originalURLOf(body)
+
 	if original == "" {
-		return nil, fmt.Errorf("作品缺少原图 URL")
+		if pages, err := s.fetchIllustPageURLs(artworkID, cookie, proxyPort); err == nil && len(pages) > 0 {
+			return pages, nil
+		}
 	}
-	return expandPagedURLs(original, pageCountOf(body))
+
+	if original == "" {
+		original = strings.TrimSpace(fallbackURL)
+		if original != "" && fallbackCount > 0 {
+			count = fallbackCount
+		}
+	}
+	if original == "" {
+		return nil, fmt.Errorf("作品缺少原图 URL（请填写第一张原图 URL，或检查 Cookie 是否含 PHPSESSID）")
+	}
+	if count < 1 {
+		count = 1
+	}
+	return expandPagedURLs(original, count)
+}
+
+func (s *Service) fetchIllustPageURLs(artworkID, cookie string, proxyPort int) ([]string, error) {
+	data, err := s.fetchPixivJSON("https://www.pixiv.net/ajax/illust/"+url.PathEscape(artworkID)+"/pages?lang=zh", cookie, proxyPort)
+	if err != nil {
+		return nil, err
+	}
+	raw, ok := data["body"].([]any)
+	if !ok || len(raw) == 0 {
+		return nil, fmt.Errorf("pages 响应为空")
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		urls, _ := m["urls"].(map[string]any)
+		if urls == nil {
+			continue
+		}
+		sURL, _ := urls["original"].(string)
+		sURL = strings.TrimSpace(sURL)
+		if sURL == "" {
+			if reg, _ := urls["regular"].(string); strings.TrimSpace(reg) != "" {
+				sURL = masterToOriginalURL(strings.TrimSpace(reg))
+			}
+		}
+		if sURL != "" {
+			out = append(out, sURL)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("pages 中无原图 URL")
+	}
+	return out, nil
 }
 
 func expandPagedURLs(sample string, count int) ([]string, error) {
@@ -288,11 +365,8 @@ func (s *Service) batchDownloadTyped(ctx context.Context, taskID, folderID, titl
 
 	taskDir := filepath.Join(s.cfg.DownloadDir, folderID)
 	_ = os.MkdirAll(taskDir, 0o755)
-	name := folderID
-	if title != "" && title != folderID {
-		name = title
-	}
-	_ = s.store.UpsertFolderTyped(folderID, name, taskDir, illustType, title, nil)
+	// Folder name / on-disk dir always use artwork id; title is metadata only.
+	_ = s.store.UpsertFolderTyped(folderID, folderID, taskDir, illustType, title, nil)
 
 	var successCount, failCount atomic.Int64
 	total := len(urls)

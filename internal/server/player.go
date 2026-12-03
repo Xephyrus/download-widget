@@ -88,6 +88,12 @@ func (s *Server) handlePlayPage(w http.ResponseWriter, r *http.Request) {
 	page = injectSSR(page, "<!--SSR_TITLE_START-->", "<!--SSR_TITLE_END-->", html.EscapeString(title))
 	page = injectSSR(page, "<!--SSR_POSTER_START-->", "<!--SSR_POSTER_END-->", html.EscapeString(posterSrc))
 	page = injectSSR(page, "<!--SSR_ANIM_START-->", "<!--SSR_ANIM_END-->", string(animJSON))
+	if tagsHTML, err := s.rend.renderString("folder_tags_panel", map[string]any{
+		"ID":   id,
+		"Tags": folder.Tags,
+	}); err == nil {
+		page = injectSSR(page, "<!--SSR_TAGS_START-->", "<!--SSR_TAGS_END-->", tagsHTML)
+	}
 	writeHTML(w, http.StatusOK, page)
 }
 

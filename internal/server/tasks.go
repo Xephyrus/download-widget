@@ -12,14 +12,14 @@ type runningTask struct {
 }
 
 func (s *Server) startDownloadTask(taskID string, urls []string, cookie, taskName string, redownload bool, proxyPort, workers int) {
-	s.startDownload(taskID, urls, cookie, taskName, redownload, proxyPort, workers, false)
+	s.startDownload(taskID, urls, cookie, taskName, "", 0, redownload, proxyPort, workers, false)
 }
 
-func (s *Server) startDownloadByID(taskID, artworkID, cookie string, redownload bool, proxyPort, workers int) {
-	s.startDownload(taskID, nil, cookie, artworkID, redownload, proxyPort, workers, true)
+func (s *Server) startDownloadByID(taskID, artworkID, cookie string, redownload bool, proxyPort, workers int, fallbackURL string, fallbackCount int) {
+	s.startDownload(taskID, nil, cookie, artworkID, fallbackURL, fallbackCount, redownload, proxyPort, workers, true)
 }
 
-func (s *Server) startDownload(taskID string, urls []string, cookie, taskName string, redownload bool, proxyPort, workers int, byID bool) {
+func (s *Server) startDownload(taskID string, urls []string, cookie, taskName, fallbackURL string, fallbackCount int, redownload bool, proxyPort, workers int, byID bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	folderID := taskName
 	if folderID == "" {
@@ -61,7 +61,7 @@ func (s *Server) startDownload(taskID string, urls []string, cookie, taskName st
 			}
 		}
 		if byID {
-			s.dl.DownloadByID(ctx, taskID, folderID, cookie, proxyPort, workers, s.broadcastHTMX)
+			s.dl.DownloadByID(ctx, taskID, folderID, cookie, proxyPort, workers, fallbackURL, fallbackCount, s.broadcastHTMX)
 			return
 		}
 		s.dl.BatchDownload(ctx, taskID, urls, cookie, taskName, proxyPort, workers, s.broadcastHTMX)

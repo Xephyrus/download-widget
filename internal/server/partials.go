@@ -140,7 +140,7 @@ func (s *Server) handlePartialsDownload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	sample := r.FormValue("url")
+	sample := strings.TrimSpace(r.FormValue("url"))
 	cookie := strings.TrimSpace(r.FormValue("cookie"))
 	taskName := strings.TrimSpace(r.FormValue("taskName"))
 	count, _ := strconv.Atoi(r.FormValue("count"))
@@ -152,9 +152,7 @@ func (s *Server) handlePartialsDownload(w http.ResponseWriter, r *http.Request) 
 		s.rend.render(w, "download_error", map[string]any{"Message": "请输入 Pixiv Cookie"})
 		return
 	}
-	if taskName == "" {
-		taskName = fmt.Sprintf("task_%d", time.Now().UnixMilli())
-	}
+	taskName = resolveDownloadTaskName(taskName, sample)
 	if err := safepath.ValidateFolderID(taskName); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		s.rend.render(w, "download_error", map[string]any{"Message": err.Error()})
@@ -177,7 +175,7 @@ func (s *Server) handlePartialsDownload(w http.ResponseWriter, r *http.Request) 
 	taskID := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	byID := downloader.IsArtworkID(taskName)
 	if byID {
-		s.startDownloadByID(taskID, taskName, cookie, redownload, proxyPort, workers)
+		s.startDownloadByID(taskID, taskName, cookie, redownload, proxyPort, workers, sample, count)
 	} else {
 		urls, genErr := generatePixivURLs(sample, count)
 		if genErr != nil {
@@ -206,6 +204,23 @@ func parseProxyPort(v string) (int, error) {
 		return 0, fmt.Errorf("不支持的代理端口 %d（可选 7897 / 7890）", n)
 	}
 	return n, nil
+}
+
+// resolveDownloadTaskName normalizes artwork URLs / empty names into a safe folder id.
+func resolveDownloadTaskName(taskName, sampleURL string) string {
+	taskName = strings.TrimSpace(taskName)
+	if id := downloader.NormalizeArtworkID(taskName); id != "" {
+		return id
+	}
+	if id := downloader.ArtworkIDFromImageURL(sampleURL); id != "" {
+		if taskName == "" {
+			return id
+		}
+	}
+	if taskName == "" {
+		return fmt.Sprintf("task_%d", time.Now().UnixMilli())
+	}
+	return taskName
 }
 
 func parseWorkers(v string, fallback int) int {

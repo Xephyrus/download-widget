@@ -94,10 +94,10 @@ func (s *Store) SyncFromDisk(downloadDir string) (folders int, files int, err er
 				ModifiedAt: modified.Unix(),
 				IllustType: illustType,
 			}
-			// Preserve custom metadata (name / tags / title / meta) across disk sync.
+			// Preserve tags / title / meta across disk sync.
+			// Name stays empty so the folder always displays as its id (titles can collide).
 			if raw := fb.Get([]byte(folderID)); raw != nil {
 				if prev, ok := decodeFolder(raw); ok {
-					rec.Name = prev.Name
 					rec.Tags = prev.Tags
 					rec.Title = prev.Title
 					rec.Meta = prev.Meta

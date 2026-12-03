@@ -1,6 +1,8 @@
 import { bootApp } from './boot.js';
+import { mountAllTagsEditors } from './tags-editor.js';
 
 bootApp();
+mountAllTagsEditors();
 
 const data = window.animationData?.body || {};
 const frames = Array.isArray(data.frames) ? data.frames : [];

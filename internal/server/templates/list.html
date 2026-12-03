@@ -5,7 +5,9 @@
   <td data-label="文件夹">
     <div class="folder-name">
       <span class="folder-icon" aria-hidden="true">ID</span>
-      <a href="{{viewPath .ID .IllustType}}" class="folder-link">{{if .Title}}{{.Title}}{{else}}{{.Name}}{{end}}</a>
+      <div class="folder-text">
+        <a href="{{viewPath .ID .IllustType}}" class="folder-link">{{.Name}}</a>
+      </div>
       <span class="type-badge type-badge--{{illustTypeClass .IllustType}}" title="作品类型">{{illustTypeLabel .IllustType}}</span>
     </div>
   </td>

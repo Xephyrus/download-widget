@@ -154,11 +154,8 @@ func (s *Service) downloadUgoira(ctx context.Context, taskID, artworkID string, 
 	}
 	rawMeta, _ := json.Marshal(metaPayload)
 
-	name := title
-	if name == "" {
-		name = artworkID
-	}
-	_ = s.store.UpsertFolderTyped(artworkID, name, taskDir, db.IllustTypeUgoira, title, rawMeta)
+	// Folder id stays numeric; on-disk dir is {id}_ugoira1920x1080. Title is metadata only.
+	_ = s.store.UpsertFolderTyped(artworkID, artworkID, taskDir, db.IllustTypeUgoira, title, rawMeta)
 	if tags := extractTags(illust); len(tags) > 0 {
 		_ = s.store.SetFolderTags(artworkID, tags)
 	}
